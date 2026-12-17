@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>AI Video App</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; padding: 14px 14px 40px; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: #0f1220; color: #eef1ff; max-width: 520px; margin-left: auto; margin-right: auto; }
+  h1 { font-size: 20px; margin: 4px 0 14px; text-align: center; }
+  label { display: block; font-size: 13px; color: #9aa3c7; margin: 12px 0 5px; }
+  textarea, select { width: 100%; padding: 11px; border-radius: 10px; border: 1px solid #2a3050; background: #171b2e; color: #eef1ff; font-size: 15px; font-family: inherit; }
+  textarea { min-height: 74px; resize: vertical; }
+  .row { display: flex; gap: 10px; }
+  .row > div { flex: 1; }
+  button { width: 100%; padding: 14px; margin-top: 12px; border: 0; border-radius: 12px; font-size: 16px; font-weight: 600; color: #fff; background: #3b6cff; font-family: inherit; }
+  button:disabled { opacity: .5; }
+  button.alt { background: #2a3050; }
+  button.green { background: #1f9d55; }
+  .status { margin-top: 12px; font-size: 14px; color: #9aa3c7; text-align: center; min-height: 20px; }
+  .box { margin-top: 14px; padding: 14px; border-radius: 12px; background: #171b2e; border: 1px solid #2a3050; text-align: center; font-size: 14px; line-height: 1.5; }
+  .box.busy { border-color: #7a5a1e; background: #241d10; color: #ffd98a; }
+  .hidden { display: none !important; }
+  #preview { width: 100%; border-radius: 12px; margin-top: 14px; display: block; background: #000; }
+  canvas { width: 100%; border-radius: 12px; margin-top: 14px; display: block; background: #000; }
+  a.dl { display: block; text-align: center; margin-top: 10px; padding: 13px; border-radius: 12px; background: #1f9d55; color: #fff; text-decoration: none; font-weight: 600; font-size: 15px; }
+  .hint { font-size: 12px; color: #6f78a0; text-align: center; margin-top: 8px; }
+</style>
+</head>
+<body>
+
+<h1>AI Video App</h1>
+
+<label for="prompt">Describe your scene</label>
+<textarea id="prompt" placeholder="e.g. A monkey sitting in a warm room"></textarea>
+
+<div class="row">
+  <div>
+    <label for="style">Style</label>
+    <select id="style">
+      <option value="3D Pixar style, warm lighting">3D Pixar style</option>
+      <option value="anime style, vibrant colors">Anime</option>
+      <option value="cinematic photo, realistic, 35mm">Cinematic photo</option>
+      <option value="watercolor painting, soft">Watercolor</option>
+      <option value="cyberpunk neon, futuristic">Cyberpunk</option>
+    </select>
+  </div>
+  <div>
+    <label for="ratio">Shape</label>
+    <select id="ratio">
+      <option value="9:16">9:16 (TikTok/Shorts)</option>
+      <option value="16:9">16:9 (YouTube)</option>
+      <option value="1:1">1:1 (Square)</option>
+    </select>
+  </div>
+</div>
+
+<button id="genBtn">Generate Image</button>
+<div id="status" class="status"></div>
+
+<div id="busyBox" class="box busy hidden">
+  <div id="busyText">The free image service is busy right now. This is not a bug — just tap Retry in a few seconds.</div>
+  <button id="retryBtn" class="alt">Retry</button>
+</div>
+
+<img id="preview" class="hidden" alt="Generated image">
+<button id="videoBtn" class="green hidden">Make Video</button>
+<button id="imgDlBtn" class="alt hidden">Download Image</button>
+
+<canvas id="stage" class="hidden"></canvas>
+<video id="videoOut" class="hidden" controls playsinline></video>
+<a id="videoDl" class="dl hidden" download="ai-video.webm">Download Video</a>
+<div id="videoHint" class="hint hidden"></div>
+
+<script>
+(function () {
+  var promptEl = document.getElementById('prompt');
+  var styleEl  = document.getElementById('style');
+  var ratioEl  = document.getElementById('ratio');
+  var genBtn   = document.getElementById('genBtn');
+  var retryBtn = document.getElementById('retryBtn');
+  var statusEl = document.getElementById('status');
+  var busyBox  = document.getElementById('busyBox');
+  var busyText = document.getElementById('busyText');
+  var preview  = document.getElementById('preview');
+  var videoBtn = document.getElementById('videoBtn');
+  var imgDlBtn = document.getElementById('imgDlBtn');
+  var stage    = document.getElementById('stage');
+  var videoOut = document.getElementById('videoOut');
+  var videoDl  = document.getElementById('videoDl');
+  var videoHint= document.getElementById('videoHint');
+
+  var currentImg = null, currentUrl = '', busyTimer = null, recording = false;
+
+  function sizes(ratio) {
+    if (ratio === '16:9') return { w: 960, h: 540 };
+    if (ratio === '1:1')  return { w: 720, h: 720 };
+    return { w: 540, h: 960 };
+  }
+  function setStatus(t) { statusEl.textContent = t || ''; }
+  function showBusy(msg) { busyText.textContent = msg; busyBox.classList.remove('hidden'); }
+  function hideBusy() { busyBox.classList.add('hidden'); }
+
+  function generate() {
+    var text = promptEl.value.trim();
+    if (!text) { setStatus('Type what you want to see first.'); promptEl.focus(); return; }
+
+    hideBusy();
+    videoBtn.classList.add('hidden');
+    imgDlBtn.classList.add('hidden');
+    videoOut.classList.add('hidden');
+    videoDl.classList.add('hidden');
+    videoHint.classList.add('hidden');
+    stage.classList.add('hidden');
+    preview.classList.add('hidden');
+
+    genBtn.disabled = true;
+    retryBtn.disabled = true;
+    setStatus('Generating... (10-30 sec)');
+
+    var s = sizes(ratioEl.value);
+    var seed = Math.floor(Math.random() * 1000000);
+    var full = text + ', ' + styleEl.value;
+    var url = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(full) +
+              '?width=' + s.w + '&height=' + s.h + '&seed=' + seed + '&nologo=true';
+
+    var img = new Image();
+    var done = false;
+
+    function finish(ok) {
+      if (done) return;
+      done = true;
+      clearTimeout(busyTimer);
+      genBtn.disabled = false;
+      retryBtn.disabled = false;
+      if (ok) {
+        currentImg = img;
+        currentUrl = url;
+        preview.src = url;
+        preview.classList.remove('hidden');
+        setStatus('Done');
+        videoBtn.classList.remove('hidden');
+        imgDlBtn.classList.remove('hidden');
+      } else {
+        setStatus('');
+        showBusy('The free image service is busy right now. This is not a bug — just tap Retry in a few seconds.');
+      }
+    }
+
+    img.onload = function () { finish(true); };
+    img.onerror = function () { finish(false); };
+    busyTimer = setTimeout(function () { finish(false); }, 45000);
+    img.src = url;
+  }
+
+  genBtn.addEventListener('click', generate);
+  retryBtn.addEventListener('click', generate);
+
+  imgDlBtn.addEventListener('click', function () {
+    if (!currentUrl) return;
+    var a = document.createElement('a');
+    a.href = currentUrl;
+    a.download = 'ai-image.jpg';
+    a.target = '_blank';
+    a.click();
+  });
+
+  function pickMime() {
+    if (!window.MediaRecorder) return '';
+    var list = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+    for (var i = 0; i < list.length; i++) {
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(list[i])) return list[i];
+    }
+    return '';
+  }
+
+  function drawFrame(ctx, img, cw, ch, t) {
+    var zoom = 1.0 + 0.18 * t;
+    var panX = (t - 0.5) * 0.06 * cw;
+    var panY = (0.5 - t) * 0.03 * ch;
+    var base = Math.max(cw / img.naturalWidth, ch / img.naturalHeight);
+    var scale = base * zoom;
+    var dw = img.naturalWidth * scale;
+    var dh = img.naturalHeight * scale;
+    var dx = (cw - dw) / 2 + panX;
+    var dy = (ch - dh) / 2 + panY;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.drawImage(img, dx, dy, dw, dh);
+  }
+
+  function makeVideo() {
+    if (!currentImg || recording) return;
+
+    var s = sizes(ratioEl.value);
+    stage.width = s.w;
+    stage.height = s.h;
+    stage.classList.remove('hidden');
+    videoOut.classList.add('hidden');
+    videoDl.classList.add('hidden');
+    videoHint.classList.add('hidden');
+
+    var ctx = stage.getContext('2d');
+    var DURATION = 5000;
+    var mime = pickMime();
+
+    if (!mime || !stage.captureStream) {
+      videoBtn.disabled = true;
+      setStatus('Playing animation (your browser cannot save video)...');
+      var start = Date.now();
+      (function loop() {
+        var t = Math.min(1, (Date.now() - start) / DURATION);
+        drawFrame(ctx, currentImg, s.w, s.h, t);
+        if (t < 1) requestAnimationFrame(loop);
+        else {
+          videoBtn.disabled = false;
+          setStatus('Done');
+          videoHint.textContent = 'Your browser cannot record video. Try updating Chrome or Firefox, or use Download Image.';
+          videoHint.classList.remove('hidden');
+        }
+      })();
+      return;
+    }
+
+    recording = true;
+    videoBtn.disabled = true;
+    setStatus('Making video... (5 sec)');
+
+    var stream = stage.captureStream(30);
+    var rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 1500000 });
+    var chunks = [];
+
+    rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
+    rec.onstop = function () {
+      recording = false;
+      videoBtn.disabled = false;
+      var blob = new Blob(chunks, { type: mime.split(';')[0] });
+      var url = URL.createObjectURL(blob);
+      videoOut.src = url;
+      videoOut.classList.remove('hidden');
+      videoDl.href = url;
+      videoDl.download = 'ai-video.' + (mime.indexOf('mp4') >= 0 ? 'mp4' : 'webm');
+      videoDl.classList.remove('hidden');
+      setStatus('Video ready');
+      videoHint.textContent = 'Tap Download Video to save it to your phone.';
+      videoHint.classList.remove('hidden');
+    };
+
+    rec.start();
+    var start = Date.now();
+    (function loop() {
+      var t = Math.min(1, (Date.now() - start) / DURATION);
+      drawFrame(ctx, currentImg, s.w, s.h, t);
+      if (t < 1) requestAnimationFrame(loop);
+      else setTimeout(function () { if (rec.state !== 'inactive') rec.stop(); }, 150);
+    })();
+  }
+
+  videoBtn.addEventListener('click', makeVideo);
+})();
+</script>
+</body>
+</html>
