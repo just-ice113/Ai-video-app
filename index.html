@@ -1,3 +1,4 @@
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -5,24 +6,53 @@
 <title>AI Video App</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  body { margin: 0; padding: 14px 14px 40px; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: #0f1220; color: #eef1ff; max-width: 520px; margin-left: auto; margin-right: auto; }
-  h1 { font-size: 20px; margin: 4px 0 14px; text-align: center; }
+  body {
+    margin: 0; padding: 14px 14px 40px;
+    font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    background: #0f1220; color: #eef1ff;
+    max-width: 520px; margin-left: auto; margin-right: auto;
+  }
+  h1 { font-size: 20px; margin: 4px 0 14px; text-align: center; letter-spacing: .3px; }
   label { display: block; font-size: 13px; color: #9aa3c7; margin: 12px 0 5px; }
-  textarea, select { width: 100%; padding: 11px; border-radius: 10px; border: 1px solid #2a3050; background: #171b2e; color: #eef1ff; font-size: 15px; font-family: inherit; }
+  textarea, select {
+    width: 100%; padding: 11px; border-radius: 10px; border: 1px solid #2a3050;
+    background: #171b2e; color: #eef1ff; font-size: 15px; font-family: inherit;
+  }
   textarea { min-height: 74px; resize: vertical; }
   .row { display: flex; gap: 10px; }
   .row > div { flex: 1; }
-  button { width: 100%; padding: 14px; margin-top: 12px; border: 0; border-radius: 12px; font-size: 16px; font-weight: 600; color: #fff; background: #3b6cff; font-family: inherit; }
+  button {
+    width: 100%; padding: 14px; margin-top: 12px; border: 0; border-radius: 12px;
+    font-size: 16px; font-weight: 600; color: #fff; background: #3b6cff;
+    font-family: inherit; cursor: pointer;
+  }
   button:disabled { opacity: .5; }
   button.alt { background: #2a3050; }
   button.green { background: #1f9d55; }
   .status { margin-top: 12px; font-size: 14px; color: #9aa3c7; text-align: center; min-height: 20px; }
-  .box { margin-top: 14px; padding: 14px; border-radius: 12px; background: #171b2e; border: 1px solid #2a3050; text-align: center; font-size: 14px; line-height: 1.5; }
+  .progress {
+    margin-top: 10px; height: 8px; border-radius: 99px; background: #1c2138;
+    overflow: hidden;
+  }
+  .progress > div {
+    height: 100%; width: 0%; border-radius: 99px;
+    background: linear-gradient(90deg, #3b6cff, #6f8cff);
+    transition: width .25s linear;
+  }
+  .box {
+    margin-top: 14px; padding: 14px; border-radius: 12px; background: #171b2e;
+    border: 1px solid #2a3050; text-align: center; font-size: 14px; line-height: 1.5;
+  }
   .box.busy { border-color: #7a5a1e; background: #241d10; color: #ffd98a; }
+  .box.err { border-color: #6b2a2a; background: #241214; color: #ffb3b3; }
   .hidden { display: none !important; }
   #preview { width: 100%; border-radius: 12px; margin-top: 14px; display: block; background: #000; }
   canvas { width: 100%; border-radius: 12px; margin-top: 14px; display: block; background: #000; }
-  a.dl { display: block; text-align: center; margin-top: 10px; padding: 13px; border-radius: 12px; background: #1f9d55; color: #fff; text-decoration: none; font-weight: 600; font-size: 15px; }
+  a.dl {
+    display: block; text-align: center; margin-top: 10px; padding: 13px;
+    border-radius: 12px; background: #1f9d55; color: #fff; text-decoration: none;
+    font-weight: 600; font-size: 15px;
+  }
   .hint { font-size: 12px; color: #6f78a0; text-align: center; margin-top: 8px; }
 </style>
 </head>
@@ -55,14 +85,18 @@
 </div>
 
 <button id="genBtn">Generate Image</button>
-<div id="status" class="status"></div>
 
+<div id="status" class="status"></div>
+<div id="progressWrap" class="progress hidden"><div id="progressBar"></div></div>
+
+<!-- Busy / error box with Retry -->
 <div id="busyBox" class="box busy hidden">
   <div id="busyText">The free image service is busy right now. This is not a bug — just tap Retry in a few seconds.</div>
   <button id="retryBtn" class="alt">Retry</button>
 </div>
 
 <img id="preview" class="hidden" alt="Generated image">
+
 <button id="videoBtn" class="green hidden">Make Video</button>
 <button id="imgDlBtn" class="alt hidden">Download Image</button>
 
@@ -88,22 +122,53 @@
   var videoOut = document.getElementById('videoOut');
   var videoDl  = document.getElementById('videoDl');
   var videoHint= document.getElementById('videoHint');
+  var progressWrap = document.getElementById('progressWrap');
+  var progressBar  = document.getElementById('progressBar');
 
-  var currentImg = null, currentUrl = '', busyTimer = null, recording = false;
+  var currentImg = null;   // loaded Image object
+  var currentUrl = '';
+  var recording = false;
+
+  // ---- Timing settings (easy to tweak) ----
+  var ATTEMPT_TIMEOUT = 20000;  // give up on one try after 20 sec (was 45)
+  var MAX_ATTEMPTS    = 2;      // try twice automatically, then show Retry
+  var COOLDOWN_MS     = 3000;   // after a failure, wait 3 sec before Retry is tappable
+
+  var tickTimer = null;
+  var cooldownTimer = null;
 
   function sizes(ratio) {
     if (ratio === '16:9') return { w: 960, h: 540 };
     if (ratio === '1:1')  return { w: 720, h: 720 };
-    return { w: 540, h: 960 };
+    return { w: 540, h: 960 }; // 9:16 — lighter for Huawei Y6
   }
+
   function setStatus(t) { statusEl.textContent = t || ''; }
-  function showBusy(msg) { busyText.textContent = msg; busyBox.classList.remove('hidden'); }
+
+  function setProgress(pct) {
+    if (pct <= 0) { progressWrap.classList.add('hidden'); progressBar.style.width = '0%'; return; }
+    progressWrap.classList.remove('hidden');
+    progressBar.style.width = Math.min(100, pct) + '%';
+  }
+
+  function showBusy(msg) {
+    busyText.textContent = msg;
+    busyBox.classList.remove('hidden');
+    busyBox.classList.add('busy');
+    busyBox.classList.remove('err');
+  }
   function hideBusy() { busyBox.classList.add('hidden'); }
+
+  function stopTimers() {
+    if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+    if (cooldownTimer) { clearTimeout(cooldownTimer); cooldownTimer = null; }
+  }
 
   function generate() {
     var text = promptEl.value.trim();
     if (!text) { setStatus('Type what you want to see first.'); promptEl.focus(); return; }
 
+    stopTimers();
     hideBusy();
     videoBtn.classList.add('hidden');
     imgDlBtn.classList.add('hidden');
@@ -115,41 +180,93 @@
 
     genBtn.disabled = true;
     retryBtn.disabled = true;
-    setStatus('Generating... (10-30 sec)');
 
     var s = sizes(ratioEl.value);
-    var seed = Math.floor(Math.random() * 1000000);
     var full = text + ', ' + styleEl.value;
-    var url = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(full) +
-              '?width=' + s.w + '&height=' + s.h + '&seed=' + seed + '&nologo=true';
+    var attempt = 0;
 
-    var img = new Image();
-    var done = false;
+    function tryOnce() {
+      attempt++;
+      var seed = Math.floor(Math.random() * 1000000);
+      var url = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(full) +
+                '?width=' + s.w + '&height=' + s.h + '&seed=' + seed + '&nologo=true';
 
-    function finish(ok) {
-      if (done) return;
-      done = true;
-      clearTimeout(busyTimer);
-      genBtn.disabled = false;
-      retryBtn.disabled = false;
-      if (ok) {
-        currentImg = img;
-        currentUrl = url;
-        preview.src = url;
-        preview.classList.remove('hidden');
-        setStatus('Done');
-        videoBtn.classList.remove('hidden');
-        imgDlBtn.classList.remove('hidden');
-      } else {
+      var img = new Image();
+      var done = false;
+      var started = Date.now();
+
+      // Live countdown + progress bar so it never feels stuck
+      setProgress(4);
+      setStatus('Generating... ' + Math.ceil(ATTEMPT_TIMEOUT / 1000) + 's max' +
+                (attempt > 1 ? ' (try ' + attempt + ')' : ''));
+      tickTimer = setInterval(function () {
+        var elapsed = Date.now() - started;
+        var left = Math.max(0, Math.ceil((ATTEMPT_TIMEOUT - elapsed) / 1000));
+        var pct = 4 + 92 * Math.min(1, elapsed / ATTEMPT_TIMEOUT);
+        setProgress(pct);
+        setStatus('Generating... ' + left + 's left' +
+                  (attempt > 1 ? ' (try ' + attempt + ')' : ''));
+      }, 250);
+
+      function finish(ok) {
+        if (done) return;
+        done = true;
+        if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+
+        if (ok) {
+          setProgress(100);
+          currentImg = img;
+          currentUrl = url;
+          preview.src = url;
+          preview.classList.remove('hidden');
+          setStatus('Done');
+          genBtn.disabled = false;
+          retryBtn.disabled = false;
+          videoBtn.classList.remove('hidden');
+          imgDlBtn.classList.remove('hidden');
+          setTimeout(function () { setProgress(0); }, 600);
+          return;
+        }
+
+        // Failed this try — try again automatically if we still have attempts
+        if (attempt < MAX_ATTEMPTS) {
+          setStatus('Service busy — trying again...');
+          setProgress(0);
+          setTimeout(tryOnce, 800);
+          return;
+        }
+
+        // Out of attempts: show friendly message, enable Retry after a short cooldown
+        setProgress(0);
         setStatus('');
-        showBusy('The free image service is busy right now. This is not a bug — just tap Retry in a few seconds.');
+        genBtn.disabled = false;
+        showBusy('The free image service is busy right now. This is not a bug — tap Retry in a few seconds.');
+        retryBtn.disabled = true;
+        var wait = Math.ceil(COOLDOWN_MS / 1000);
+        busyText.textContent = 'The free image service is busy right now. This is not a bug — Retry unlocks in ' + wait + 's.';
+        cooldownTimer = setInterval(function () {
+          wait--;
+          if (wait > 0) {
+            busyText.textContent = 'The free image service is busy right now. This is not a bug — Retry unlocks in ' + wait + 's.';
+          } else {
+            clearInterval(cooldownTimer);
+            cooldownTimer = null;
+            retryBtn.disabled = false;
+            busyText.textContent = 'The free image service is busy right now. This is not a bug — tap Retry.';
+          }
+        }, 1000);
       }
+
+      img.onload = function () { finish(true); };
+      img.onerror = function () { finish(false); };
+
+      // Shorter timeout: 20 seconds per try
+      setTimeout(function () { finish(false); }, ATTEMPT_TIMEOUT);
+
+      img.src = url;
     }
 
-    img.onload = function () { finish(true); };
-    img.onerror = function () { finish(false); };
-    busyTimer = setTimeout(function () { finish(false); }, 45000);
-    img.src = url;
+    tryOnce();
   }
 
   genBtn.addEventListener('click', generate);
@@ -164,6 +281,7 @@
     a.click();
   });
 
+  // ---------- Make Video: zoom/pan animation recorded in the browser ----------
   function pickMime() {
     if (!window.MediaRecorder) return '';
     var list = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
@@ -174,15 +292,18 @@
   }
 
   function drawFrame(ctx, img, cw, ch, t) {
-    var zoom = 1.0 + 0.18 * t;
-    var panX = (t - 0.5) * 0.06 * cw;
-    var panY = (0.5 - t) * 0.03 * ch;
+    // t goes 0 -> 1 over the clip
+    var zoom = 1.0 + 0.18 * t;                 // slow zoom in
+    var panX = (t - 0.5) * 0.06 * cw;          // slight sideways drift
+    var panY = (0.5 - t) * 0.03 * ch;          // slight vertical drift
+
     var base = Math.max(cw / img.naturalWidth, ch / img.naturalHeight);
     var scale = base * zoom;
     var dw = img.naturalWidth * scale;
     var dh = img.naturalHeight * scale;
     var dx = (cw - dw) / 2 + panX;
     var dy = (ch - dh) / 2 + panY;
+
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, cw, ch);
     ctx.drawImage(img, dx, dy, dw, dh);
@@ -200,9 +321,10 @@
     videoHint.classList.add('hidden');
 
     var ctx = stage.getContext('2d');
-    var DURATION = 5000;
+    var DURATION = 5000; // 5 seconds
     var mime = pickMime();
 
+    // Fallback: browser cannot record — just play the animation on the canvas
     if (!mime || !stage.captureStream) {
       videoBtn.disabled = true;
       setStatus('Playing animation (your browser cannot save video)...');
@@ -250,8 +372,11 @@
     (function loop() {
       var t = Math.min(1, (Date.now() - start) / DURATION);
       drawFrame(ctx, currentImg, s.w, s.h, t);
-      if (t < 1) requestAnimationFrame(loop);
-      else setTimeout(function () { if (rec.state !== 'inactive') rec.stop(); }, 150);
+      if (t < 1) {
+        requestAnimationFrame(loop);
+      } else {
+        setTimeout(function () { if (rec.state !== 'inactive') rec.stop(); }, 150);
+      }
     })();
   }
 
